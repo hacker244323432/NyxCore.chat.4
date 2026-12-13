@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+  <meta charset="UTF-8">
+  <title>SYS_TERM // POLLING-CHATT v4.0</title>
+  <style>
+    * { box-sizing: border-box; font-family: 'Courier New', Courier, monospace; }
+    body {
+      margin: 0; background: #020802; color: #00ff41; height: 100vh;
+      display: flex; justify-content: center; align-items: center; overflow: hidden;
+      text-shadow: 0 0 5px rgba(0, 255, 65, 0.7);
+    }
+    .terminal {
+      width: 96%; max-width: 900px; height: 92vh; background: #050d05;
+      border: 2px solid #00ff41; display: flex; flex-direction: column; padding: 15px;
+    }
+    .top-bar { border-bottom: 1px dashed #00ff41; padding-bottom: 10px; margin-bottom: 10px; font-size: 0.9rem; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    input {
+      background: #020802; border: 1px solid #00ff41; color: #00ff41;
+      padding: 6px 10px; font-size: 0.95rem; outline: none;
+    }
+    button {
+      background: #020802; border: 1px solid #00ff41; color: #00ff41;
+      padding: 6px 12px; font-weight: bold; cursor: pointer;
+    }
+    button:hover { background: #00ff41; color: #020802; }
+    .output {
+      flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; font-size: 0.95rem;
+    }
+    .sys { color: #00b32c; font-style: italic; }
+    .err { color: #80ff9e; font-weight: bold; }
+    .me { color: #7dff9b; }
+    .them { color: #00ff41; }
+    .prompt-area { border-top: 1px dashed #00ff41; padding-top: 10px; margin-top: 10px; display: flex; gap: 8px; }
+    #msg-input { flex: 1; border: none; background: transparent; font-size: 1rem; }
+  </style>
+</head>
+<body>
+
+<div class="terminal">
+  <div class="top-bar">
+    <div>*** TERMINAL_POLL v4.0 // STANDARD HTTPS ***</div>
+    <div class="controls">
+      <input type="text" id="username" value="ELEV_01" style="width: 130px;" placeholder="ALIAS">
+      <input type="text" id="room-name" style="width: 230px;" placeholder="RUMSNAMN (t.ex. rast123)">
+      <button onclick="joinRoom()">[ANSLUT]</button>
+    </div>
+  </div>
+
+  <div class="output" id="output">
+    <div class="line sys">[SYSTEM] Skriv ett rumsnamn och klicka på [ANSLUT].</div>
+  </div>
+
+  <div class="prompt-area">
+    <span>root@chatt:~$</span>
+    <input type="text" id="msg-input" placeholder="Skriv meddelande och tryck ENTER..." onkeypress="if(event.key==='Enter') sendMessage()">
+    <button onclick="sendMessage()">[SÄND]</button>
+  </div>
+</div>
+
+<script>
+  let currentRoom = '';
+  let pollTimer = null;
+  let lastTimestamp = Math.floor(Date.now() / 1000);
+  const seenIds = new Set();
+  const clientId = Math.random().toString(36).substring(2, 10);
+
+  function joinRoom() {
+    const rawRoom = document.getElementById('room-name').value.trim();
+    if (!rawRoom) {
+      logSystem('FEL: Skriv in ett rumsnamn först.', true);
+      return;
+    }
+    currentRoom = 'skolterm_' + rawRoom.replace(/[^a-zA-Z0-9_-]/g, '_');
+    lastTimestamp = Math.floor(Date.now() / 1000) - 5;
+    if (pollTimer) clearInterval(pollTimer);
+
+    logSystem(`Ansluter till rum "${rawRoom}"...`);
+    fetchMessages();
+    pollTimer = setInterval(fetchMessages, 2000);
+  }
+
+  async function fetchMessages() {
+    if (!currentRoom) return;
+    try {
+      const url = `https://ntfy.sh{currentRoom}/json?poll=1&since=${lastTimestamp}`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+
+      const text = await res.text();
+      if (!text) return;
+
+      const lines = text.trim().split('\n');
+      for (const line of lines) {
+        const packet = JSON.parse(line);
+        if (packet.id && seenIds.has(packet.id)) continue;
+        if (packet.id) seenIds.add(packet.id);
+        if (packet.time) lastTimestamp = Math.max(lastTimestamp, packet.time);
+
+        if (packet.event === 'message' && packet.message) {
+          const data = JSON.parse(packet.message);
+          if (data.senderId !== clientId) {
+            logMessage(data.name, data.text, 'them');
+          }
+        }
+      }
+    } catch (err) {
+      clearInterval(pollTimer);
+      logSystem(`BLOCKERAD: Skolans nätverk/webbläsare stoppar anropet (${err.message}).`, true);
+      logSystem(`Tips: Testa att lägga filen på GitHub Pages eller använd ett delat Google Dokument.`, true);
+    }
+  }
+
+  async function sendMessage() {
+    const input = document.getElementById('msg-input');
+    const name = document.getElementById('username').value.trim() || 'ANONYM';
+    const text = input.value.trim();
+    if (!text) return;
+
+    if (text.toLowerCase() === '/clear') {
+      document.getElementById('output').innerHTML = '';
+      input.value = '';
+      return;
+    }
+
+    if (!currentRoom) {
+      logSystem('FEL: Klicka på [ANSLUT] först.', true);
+      return;
+    }
+
+    logMessage(name, text, 'me');
+    input.value = '';
+
+    try {
+      await fetch(`https://ntfy.sh{currentRoom}`, {
+        method: 'POST',
+        body: JSON.stringify({ senderId: clientId, name, text })
+      });
+    } catch (err) {
+      logSystem('FEL: Kunde inte skicka meddelandet.', true);
+    }
+  }
+
+  function getTimestamp() {
+    return new Date().toTimeString().split(' ')[0];
+  }
+
+  function logSystem(text, isError = false) {
+    const box = document.getElementById('output');
+    const div = document.createElement('div');
+    div.className = isError ? 'line err' : 'line sys';
+    div.textContent = `[${getTimestamp()}] [SYS] ${text}`;
+    box.appendChild(div);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function logMessage(name, text, type) {
+    const box = document.getElementById('output');
+    const div = document.createElement('div');
+    div.className = `line ${type}`;
+    div.innerHTML = `[${getTimestamp()}] &lt;${escapeHtml(name)}&gt; ${escapeHtml(text)}`;
+    box.appendChild(div);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function escapeHtml(str) {
+    return str.replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+  }
+</script>
+</body>
+</html>
